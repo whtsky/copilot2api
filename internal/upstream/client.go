@@ -36,6 +36,7 @@ type Client struct {
 	HTTPClient         *http.Client
 	Debug              bool
 	DefaultContextTier string
+	nonStreamTimeout   time.Duration
 	// LongContextChecker gates contextTier injection per model.
 	// When non-nil, injection only happens if the checker returns true for the
 	// model ID extracted from the request body. When nil, injection is
@@ -54,7 +55,7 @@ func NewTransport() *http.Transport {
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       120 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Minute,
+		ResponseHeaderTimeout: defaultUpstreamTimeout,
 	}
 }
 
@@ -72,7 +73,8 @@ func NewClient(tp TokenProvider, transport *http.Transport, debug bool) *Client 
 			// Non-streaming requests use per-request context timeouts instead.
 			Transport: transport,
 		},
-		Debug: debug,
+		Debug:            debug,
+		nonStreamTimeout: defaultUpstreamTimeout,
 	}
 }
 
@@ -88,9 +90,9 @@ type Request struct {
 }
 
 const (
-	defaultNonStreamTimeout = 5 * time.Minute
-	maxErrBody              = 1 << 20  // 1MB for error bodies
-	maxRespBody             = 50 << 20 // 50MB for response bodies
+	defaultUpstreamTimeout = 10 * time.Minute
+	maxErrBody             = 1 << 20  // 1MB for error bodies
+	maxRespBody            = 50 << 20 // 50MB for response bodies
 )
 
 // Do executes a request against the upstream Copilot API.
@@ -164,7 +166,11 @@ func (c *Client) do(ctx context.Context, r Request, token string, integrationID 
 	reqCtx := ctx
 	var cancel context.CancelFunc
 	if !r.Stream {
-		reqCtx, cancel = context.WithTimeout(ctx, defaultNonStreamTimeout)
+		timeout := c.nonStreamTimeout
+		if timeout == 0 {
+			timeout = defaultUpstreamTimeout
+		}
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 

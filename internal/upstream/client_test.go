@@ -2,10 +2,80 @@ package upstream
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 )
+
+type staticTokenProvider struct{}
+
+func (staticTokenProvider) GetToken(context.Context) (string, error) { return "token", nil }
+func (staticTokenProvider) GetBaseURL() string                       { return "https://example.com" }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestDefaultUpstreamTimeout(t *testing.T) {
+	if defaultUpstreamTimeout != 10*time.Minute {
+		t.Fatalf("defaultUpstreamTimeout = %v, want 10m", defaultUpstreamTimeout)
+	}
+
+	client := NewClient(staticTokenProvider{}, nil, false)
+	if client.nonStreamTimeout != defaultUpstreamTimeout {
+		t.Errorf("non-stream timeout = %v, want %v", client.nonStreamTimeout, defaultUpstreamTimeout)
+	}
+	transport, ok := client.HTTPClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("HTTP transport has type %T, want *http.Transport", client.HTTPClient.Transport)
+	}
+	if transport.ResponseHeaderTimeout != defaultUpstreamTimeout {
+		t.Errorf("response header timeout = %v, want %v", transport.ResponseHeaderTimeout, defaultUpstreamTimeout)
+	}
+}
+
+func TestNonStreamRequestTimeout(t *testing.T) {
+	client := NewClient(staticTokenProvider{}, nil, false)
+	client.nonStreamTimeout = 10 * time.Millisecond
+	client.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+
+	_, _, err := client.Do(context.Background(), Request{Endpoint: "/models"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Do() error = %v, want context deadline exceeded", err)
+	}
+}
+
+func TestStreamRequestHasNoNonStreamTimeout(t *testing.T) {
+	client := NewClient(staticTokenProvider{}, nil, false)
+	client.nonStreamTimeout = time.Nanosecond
+	client.HTTPClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if deadline, ok := req.Context().Deadline(); ok {
+			t.Fatalf("stream request has unexpected deadline %v", deadline)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("")),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})
+
+	resp, _, err := client.Do(context.Background(), Request{Endpoint: "/chat/completions", Stream: true})
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	resp.Body.Close()
+}
 
 func TestInjectContextTier_AddsField(t *testing.T) {
 	c := &Client{DefaultContextTier: "long_context"}

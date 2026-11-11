@@ -6,6 +6,10 @@
 
 - Add native passthrough endpoints for `gpt-6-luna-decisions` at `/v1/decisions` and `microsoft-decision-1` at `/v1/systemone`
 
+### Bug Fixes
+
+- Allow long non-streaming model requests to run for up to ten minutes instead of failing after five minutes
+
 ## [0.6.1] - 2026-08-21
 
 ### Bug Fixes
