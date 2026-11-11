@@ -164,6 +164,96 @@ func TestHandler_ServeHTTP_Routing(t *testing.T) {
 	}
 }
 
+func TestHandler_DecisionEndpointsNativePassthrough(t *testing.T) {
+	tests := []struct {
+		name         string
+		requestPath  string
+		upstreamPath string
+	}{
+		{
+			name:         "decisions",
+			requestPath:  "/v1/decisions?preview=native%2Bwire",
+			upstreamPath: "/decisions",
+		},
+		{
+			name:         "systemone",
+			requestPath:  "/v1/systemone?preview=native%2Bwire",
+			upstreamPath: "/systemone",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const requestBody = "{\n  \"model\": \"alias-looking-model\",\n  \"stream\": true,\n  \"native\": {\"value\": 1}\n}"
+			const responseBody = "{\n  \"native_result\": [true, null, 3]\n}\n"
+			upstreamCalls := 0
+
+			fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamCalls++
+				if r.Method != http.MethodPost {
+					t.Errorf("upstream method = %q, want POST", r.Method)
+				}
+				if r.URL.Path != tt.upstreamPath {
+					t.Errorf("upstream path = %q, want %q", r.URL.Path, tt.upstreamPath)
+				}
+				if r.URL.RawQuery != "preview=native%2Bwire" {
+					t.Errorf("upstream raw query = %q, want %q", r.URL.RawQuery, "preview=native%2Bwire")
+				}
+				gotBody, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatalf("read upstream body: %v", err)
+				}
+				if string(gotBody) != requestBody {
+					t.Errorf("upstream body = %q, want %q", gotBody, requestBody)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, responseBody)
+			}))
+			defer fakeUpstream.Close()
+
+			tp := &stubTokenProvider{baseURL: fakeUpstream.URL}
+			upstreamClient := upstream.NewClient(tp, nil, false)
+			upstreamClient.DefaultContextTier = "must-not-be-injected"
+			handler := &Handler{upstream: upstreamClient}
+
+			req := httptest.NewRequest(http.MethodPost, tt.requestPath, strings.NewReader(requestBody))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+			}
+			if rec.Body.String() != responseBody {
+				t.Errorf("response body = %q, want %q", rec.Body.String(), responseBody)
+			}
+			if upstreamCalls != 1 {
+				t.Errorf("upstream calls = %d, want 1", upstreamCalls)
+			}
+
+			upstreamCalls = 0
+			req = httptest.NewRequest(http.MethodGet, tt.requestPath, nil)
+			rec = httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Errorf("GET status = %d, want 405; body: %s", rec.Code, rec.Body.String())
+			}
+			var errResp OpenAIErrorResponse
+			if err := json.NewDecoder(rec.Body).Decode(&errResp); err != nil {
+				t.Fatalf("decode method error: %v", err)
+			}
+			if errResp.Error.Type != OpenAIErrorTypeInvalidRequest || errResp.Error.Message != "Method not allowed" {
+				t.Errorf("GET error = %+v, want normal OpenAI-compatible method error", errResp.Error)
+			}
+			if upstreamCalls != 0 {
+				t.Errorf("GET upstream calls = %d, want 0", upstreamCalls)
+			}
+		})
+	}
+}
+
 func TestHandler_HandleModels(t *testing.T) {
 	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

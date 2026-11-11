@@ -53,6 +53,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handlePassthrough(w, r, endpoint)
 	case "/responses":
 		h.handlePassthrough(w, r, endpoint)
+	case "/decisions", "/systemone":
+		h.handleNativeDecisionPassthrough(w, r, endpoint)
 	default:
 		WriteOpenAIError(w, http.StatusNotFound, OpenAIErrorTypeInvalidRequest, "Endpoint not found")
 	}
@@ -105,6 +107,46 @@ func (h *Handler) handlePassthrough(w http.ResponseWriter, r *http.Request, endp
 	}
 
 	h.handlePassthroughBody(w, r, endpoint, bodyBytes)
+}
+
+// handleNativeDecisionPassthrough forwards Copilot's decision-only protocols
+// without interpreting or rewriting their request and response bodies.
+func (h *Handler) handleNativeDecisionPassthrough(w http.ResponseWriter, r *http.Request, endpoint string) {
+	if r.Method != http.MethodPost {
+		WriteOpenAIError(w, http.StatusMethodNotAllowed, OpenAIErrorTypeInvalidRequest, "Method not allowed")
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, upstream.MaxRequestBody+1))
+	if err != nil {
+		WriteOpenAIError(w, http.StatusBadRequest, OpenAIErrorTypeInvalidRequest, "Failed to read request body")
+		return
+	}
+	if len(bodyBytes) > upstream.MaxRequestBody {
+		WriteOpenAIError(w, http.StatusRequestEntityTooLarge, OpenAIErrorTypeInvalidRequest, "Request body too large")
+		return
+	}
+
+	_, respData, err := h.upstream.Do(r.Context(), upstream.Request{
+		Method:       http.MethodPost,
+		Endpoint:     endpoint,
+		Body:         bodyBytes,
+		QueryString:  r.URL.RawQuery,
+		ExtraHeaders: collectForwardHeaders(r),
+	})
+	if err != nil {
+		var upstreamErr *upstream.UpstreamError
+		if errors.As(err, &upstreamErr) {
+			upstreamErr.WriteRawError(w)
+			return
+		}
+		upstream.LogRequestError("native decision request failed", err, "endpoint", endpoint)
+		WriteOpenAIError(w, http.StatusInternalServerError, OpenAIErrorTypeServerError, "Internal server error")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(respData)
 }
 
 // handlePassthroughBody processes the passthrough request after the body has been read and validated.

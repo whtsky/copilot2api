@@ -236,6 +236,8 @@ message = client.messages.create(
 |----------|--------|-------------|
 | `/v1/chat/completions` | POST | OpenAI Chat Completions (streaming & non-streaming) |
 | `/v1/responses` | POST | OpenAI Responses API |
+| `/v1/decisions` | POST | Native Copilot Decisions protocol for `gpt-6-luna-decisions` |
+| `/v1/systemone` | POST | Native Copilot SystemOne protocol for `microsoft-decision-1` |
 | `/v1/models` | GET | List available models (5min cache) |
 | `/v1/embeddings` | POST | Generate embeddings (string or array input) |
 | `/v1/messages` | POST | Anthropic Messages API (streaming & non-streaming) |
@@ -250,6 +252,8 @@ message = client.messages.create(
 | `/api/internal?extractWebPageContent` | POST | AmpCode page extraction (via Jina Reader) |
 | `/api/*` | ANY | AmpCode management proxy to ampcode.com |
 | `/usage` | GET | Copilot usage and quota info |
+
+`gpt-6-luna-decisions` advertises `/v1/decisions`, while `microsoft-decision-1` advertises `/v1/systemone`. These are distinct, decision-only Copilot wire protocols: requests and responses are passed through natively without chat/responses conversion, model-alias rewriting, or `contextTier` injection.
 
 ## Configuration
 

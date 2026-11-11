@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Features
+
+- Add native passthrough endpoints for `gpt-6-luna-decisions` at `/v1/decisions` and `microsoft-decision-1` at `/v1/systemone`
+
 ## [0.6.1] - 2026-08-21
 
 ### Bug Fixes

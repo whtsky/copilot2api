@@ -161,6 +161,8 @@ func main() {
 	mux.Handle("/v1/models", proxyHandler)
 	mux.Handle("/v1/embeddings", proxyHandler)
 	mux.Handle("/v1/responses", proxyHandler)
+	mux.Handle("/v1/decisions", proxyHandler)
+	mux.Handle("/v1/systemone", proxyHandler)
 	mux.Handle("/v1/messages", anthropicHandler)
 	mux.Handle("/v1beta/models", geminiHandler)
 	mux.Handle("/v1beta/models/", geminiHandler)
