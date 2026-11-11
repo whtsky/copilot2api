@@ -117,13 +117,10 @@ func (h *Handler) handleNativeDecisionPassthrough(w http.ResponseWriter, r *http
 		return
 	}
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, upstream.MaxRequestBody+1))
+	// Keep native decision payloads consistent with generic passthrough; upstream validates model-specific limits.
+	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
 		WriteOpenAIError(w, http.StatusBadRequest, OpenAIErrorTypeInvalidRequest, "Failed to read request body")
-		return
-	}
-	if len(bodyBytes) > upstream.MaxRequestBody {
-		WriteOpenAIError(w, http.StatusRequestEntityTooLarge, OpenAIErrorTypeInvalidRequest, "Request body too large")
 		return
 	}
 

@@ -254,6 +254,45 @@ func TestHandler_DecisionEndpointsNativePassthrough(t *testing.T) {
 	}
 }
 
+func TestHandler_DecisionEndpointAllowsLargeBody(t *testing.T) {
+	const previousLimit = 10 << 20
+	requestBody := []byte(`{"input":"` + strings.Repeat("x", previousLimit) + `"}`)
+	if len(requestBody) <= previousLimit {
+		t.Fatalf("test body length = %d, want greater than %d", len(requestBody), previousLimit)
+	}
+
+	upstreamCalls := 0
+	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls++
+		gotBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read upstream body: %v", err)
+			http.Error(w, "failed to read body", http.StatusInternalServerError)
+			return
+		}
+		if !bytes.Equal(gotBody, requestBody) {
+			t.Errorf("upstream body length = %d, want %d", len(gotBody), len(requestBody))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer fakeUpstream.Close()
+
+	tp := &stubTokenProvider{baseURL: fakeUpstream.URL}
+	handler := &Handler{upstream: upstream.NewClient(tp, nil, false)}
+	req := httptest.NewRequest(http.MethodPost, "/v1/decisions", bytes.NewReader(requestBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if upstreamCalls != 1 {
+		t.Errorf("upstream calls = %d, want 1", upstreamCalls)
+	}
+}
+
 func TestHandler_HandleModels(t *testing.T) {
 	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
