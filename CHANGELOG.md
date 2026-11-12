@@ -10,6 +10,7 @@
 
 - Allow long non-streaming model requests to run for up to ten minutes instead of failing after five minutes
 - Forward large native decision payloads for upstream model-specific validation
+- Preserve the `/v1` prefix when forwarding native Decisions and System One requests
 
 ## [0.6.1] - 2026-08-21
 

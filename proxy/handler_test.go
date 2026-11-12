@@ -173,12 +173,12 @@ func TestHandler_DecisionEndpointsNativePassthrough(t *testing.T) {
 		{
 			name:         "decisions",
 			requestPath:  "/v1/decisions?preview=native%2Bwire",
-			upstreamPath: "/decisions",
+			upstreamPath: "/v1/decisions",
 		},
 		{
 			name:         "systemone",
 			requestPath:  "/v1/systemone?preview=native%2Bwire",
-			upstreamPath: "/systemone",
+			upstreamPath: "/v1/systemone",
 		},
 	}
 

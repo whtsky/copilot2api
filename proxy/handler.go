@@ -126,7 +126,9 @@ func (h *Handler) handleNativeDecisionPassthrough(w http.ResponseWriter, r *http
 
 	_, respData, err := h.upstream.Do(r.Context(), upstream.Request{
 		Method:       http.MethodPost,
-		Endpoint:     endpoint,
+		// ServeHTTP strips the local /v1 prefix for dispatch, but Copilot's
+		// upstream native decision routes require that prefix.
+		Endpoint:     "/v1" + endpoint,
 		Body:         bodyBytes,
 		QueryString:  r.URL.RawQuery,
 		ExtraHeaders: collectForwardHeaders(r),
