@@ -106,7 +106,7 @@ func (h *Handler) handlePassthrough(w http.ResponseWriter, r *http.Request, endp
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 
-	h.handlePassthroughBody(w, r, endpoint, bodyBytes)
+	h.handlePassthroughBody(w, r, endpoint, bodyBytes, nil)
 }
 
 // handleNativeDecisionPassthrough forwards Copilot's decision-only protocols
@@ -125,7 +125,7 @@ func (h *Handler) handleNativeDecisionPassthrough(w http.ResponseWriter, r *http
 	}
 
 	_, respData, err := h.upstream.Do(r.Context(), upstream.Request{
-		Method:       http.MethodPost,
+		Method: http.MethodPost,
 		// ServeHTTP strips the local /v1 prefix for dispatch, but Copilot's
 		// upstream native decision routes require that prefix.
 		Endpoint:     "/v1" + endpoint,
@@ -150,7 +150,7 @@ func (h *Handler) handleNativeDecisionPassthrough(w http.ResponseWriter, r *http
 
 // handlePassthroughBody processes the passthrough request after the body has been read and validated.
 // It takes pre-read body bytes to avoid redundant body reading.
-func (h *Handler) handlePassthroughBody(w http.ResponseWriter, r *http.Request, endpoint string, bodyBytes []byte) {
+func (h *Handler) handlePassthroughBody(w http.ResponseWriter, r *http.Request, endpoint string, bodyBytes []byte, normalizeResponse func([]byte) []byte) {
 	// Determine smart routing: should we convert to a different endpoint?
 	targetEndpoint := h.resolveTargetEndpoint(r, endpoint, bodyBytes)
 
@@ -185,6 +185,9 @@ func (h *Handler) handlePassthroughBody(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 
+		if normalizeResponse != nil {
+			respData = normalizeResponse(respData)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(respData)
 		return
@@ -439,6 +442,11 @@ func (h *Handler) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var requestModel string
+	if model, ok := req["model"]; ok {
+		_ = json.Unmarshal(model, &requestModel)
+	}
+
 	// If input is a string, wrap it in an array
 	if input, ok := req["input"]; ok {
 		var s string
@@ -451,7 +459,45 @@ func (h *Handler) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
-	h.handlePassthroughBody(w, r, "/embeddings", body)
+	h.handlePassthroughBody(w, r, "/embeddings", body, func(response []byte) []byte {
+		return normalizeEmbeddingsResponse(response, requestModel)
+	})
+}
+
+func normalizeEmbeddingsResponse(body []byte, requestModel string) []byte {
+	var response map[string]json.RawMessage
+	if err := json.Unmarshal(body, &response); err != nil || response == nil {
+		return body
+	}
+	data, ok := response["data"]
+	if !ok || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return body
+	}
+	var embeddings []json.RawMessage
+	if err := json.Unmarshal(data, &embeddings); err != nil {
+		return body
+	}
+
+	if requestModel != "" && isEmptyJSONString(response["model"]) {
+		response["model"], _ = json.Marshal(requestModel)
+	}
+	if isEmptyJSONString(response["object"]) {
+		response["object"] = json.RawMessage(`"list"`)
+	}
+
+	normalized, err := json.Marshal(response)
+	if err != nil {
+		return body
+	}
+	return normalized
+}
+
+func isEmptyJSONString(value json.RawMessage) bool {
+	if len(value) == 0 {
+		return true
+	}
+	var decoded string
+	return json.Unmarshal(value, &decoded) == nil && decoded == ""
 }
 
 // --- Streaming conversion handlers ---

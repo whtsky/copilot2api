@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -28,14 +29,14 @@ func TestAddCopilotHeaders(t *testing.T) {
 
 	// Test required headers
 	expectedHeaders := map[string]string{
-		"Authorization":         "Bearer " + token,
-		"User-Agent":            "GitHubCopilotChat/0.58.0",
-		"Editor-Version":        "vscode/1.120.0",
-		"Editor-Plugin-Version": "copilot-chat/0.58.0",
+		"Authorization":          "Bearer " + token,
+		"User-Agent":             "GitHubCopilotChat/0.58.0",
+		"Editor-Version":         "vscode/1.120.0",
+		"Editor-Plugin-Version":  "copilot-chat/0.58.0",
 		"Copilot-Integration-Id": "vscode-chat",
-		"Openai-Intent":         "conversation-agent",
-		"Content-Type":          "application/json",
-		"X-Github-Api-Version":  "2026-06-01",
+		"Openai-Intent":          "conversation-agent",
+		"Content-Type":           "application/json",
+		"X-Github-Api-Version":   "2026-06-01",
 	}
 
 	for header, expectedValue := range expectedHeaders {
@@ -88,9 +89,9 @@ func TestCollectForwardHeaders(t *testing.T) {
 
 func TestIsStreamingRequest_Handler(t *testing.T) {
 	tests := []struct {
-		name      string
-		body      string
-		expected  bool
+		name     string
+		body     string
+		expected bool
 	}{
 		{
 			name:     "streaming request",
@@ -438,43 +439,133 @@ func TestUpstreamError(t *testing.T) {
 	}
 }
 
-func TestHandleEmbeddingsStringInput(t *testing.T) {
-	body := `{"model":"text-embedding-3-small","input":"hello"}`
-	var reqMap map[string]json.RawMessage
-	json.Unmarshal([]byte(body), &reqMap)
-
-	// String input should be wrappable to array
-	var s string
-	if err := json.Unmarshal(reqMap["input"], &s); err != nil {
-		t.Fatalf("input should unmarshal as string: %v", err)
+func TestHandleEmbeddingsNormalizesResponseMetadata(t *testing.T) {
+	tests := []struct {
+		name           string
+		upstreamBody   string
+		expectedModel  string
+		expectedObject string
+	}{
+		{
+			name:           "null metadata",
+			upstreamBody:   `{"object":null,"model":null,"data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`,
+			expectedModel:  "text-embedding-3-small",
+			expectedObject: "list",
+		},
+		{
+			name:           "missing metadata",
+			upstreamBody:   `{"data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`,
+			expectedModel:  "text-embedding-3-small",
+			expectedObject: "list",
+		},
+		{
+			name:           "empty metadata",
+			upstreamBody:   `{"object":"","model":"","data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`,
+			expectedModel:  "text-embedding-3-small",
+			expectedObject: "list",
+		},
+		{
+			name:           "non-empty upstream metadata",
+			upstreamBody:   `{"object":"upstream-list","model":"upstream-model","data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`,
+			expectedModel:  "upstream-model",
+			expectedObject: "upstream-list",
+		},
 	}
-	wrapped, _ := json.Marshal([]string{s})
-	reqMap["input"] = wrapped
 
-	var result []string
-	json.Unmarshal(reqMap["input"], &result)
-	if len(result) != 1 || result[0] != "hello" {
-		t.Errorf("expected [hello], got %v", result)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var forwardedInput []string
+			fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Input []string `json:"input"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode upstream request: %v", err)
+				}
+				forwardedInput = request.Input
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tt.upstreamBody))
+			}))
+			defer fakeUpstream.Close()
+
+			tp := &stubTokenProvider{baseURL: fakeUpstream.URL}
+			handler := &Handler{upstream: upstream.NewClient(tp, nil, false)}
+			req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(
+				`{"model":"text-embedding-3-small","input":"hello"}`,
+			))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d; body: %s", rec.Code, rec.Body.String())
+			}
+			if !reflect.DeepEqual(forwardedInput, []string{"hello"}) {
+				t.Fatalf("expected string input forwarded as array, got %#v", forwardedInput)
+			}
+
+			var response struct {
+				Model  string          `json:"model"`
+				Object string          `json:"object"`
+				Data   json.RawMessage `json:"data"`
+				Usage  json.RawMessage `json:"usage"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if response.Model != tt.expectedModel {
+				t.Errorf("model = %q, want %q", response.Model, tt.expectedModel)
+			}
+			if response.Object != tt.expectedObject {
+				t.Errorf("object = %q, want %q", response.Object, tt.expectedObject)
+			}
+			if string(response.Data) != `[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}]` {
+				t.Errorf("data changed: %s", response.Data)
+			}
+			if string(response.Usage) != `{"prompt_tokens":1,"total_tokens":1}` {
+				t.Errorf("usage changed: %s", response.Usage)
+			}
+		})
 	}
 }
 
-func TestHandleEmbeddingsArrayInput(t *testing.T) {
-	body := `{"model":"text-embedding-3-small","input":["hello","world"]}`
-	var reqMap map[string]json.RawMessage
-	json.Unmarshal([]byte(body), &reqMap)
-
-	// Array input should NOT unmarshal as string
-	var s string
-	if json.Unmarshal(reqMap["input"], &s) == nil {
-		t.Error("array input should not unmarshal as string")
+func TestHandleEmbeddingsPreservesUnnormalizableResponses(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		upstreamBody string
+	}{
+		{name: "malformed success body", status: http.StatusOK, upstreamBody: `{"broken"`},
+		{name: "non-object success body", status: http.StatusOK, upstreamBody: `[1,2,3]`},
+		{name: "JSON error success body", status: http.StatusOK, upstreamBody: "{\n  \"error\": \"upstream rejected request\"\n}"},
+		{name: "upstream error", status: http.StatusBadRequest, upstreamBody: `{"error":"upstream rejected request"}`},
 	}
 
-	var result []string
-	if err := json.Unmarshal(reqMap["input"], &result); err != nil {
-		t.Fatalf("array input should unmarshal as []string: %v", err)
-	}
-	if len(result) != 2 || result[0] != "hello" || result[1] != "world" {
-		t.Errorf("expected [hello world], got %v", result)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.upstreamBody))
+			}))
+			defer fakeUpstream.Close()
+
+			tp := &stubTokenProvider{baseURL: fakeUpstream.URL}
+			handler := &Handler{upstream: upstream.NewClient(tp, nil, false)}
+			req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(
+				`{"model":"text-embedding-3-small","input":"hello"}`,
+			))
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tt.status {
+				t.Errorf("status = %d, want %d", rec.Code, tt.status)
+			}
+			if rec.Body.String() != tt.upstreamBody {
+				t.Errorf("body changed: got %q, want %q", rec.Body.String(), tt.upstreamBody)
+			}
+		})
 	}
 }
 
