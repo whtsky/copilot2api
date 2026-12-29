@@ -103,6 +103,14 @@ func (h *Handler) handlePassthrough(w http.ResponseWriter, r *http.Request, endp
 			}
 		}
 
+		if r.Method == http.MethodPost && endpoint == "/responses" {
+			if reduced, count := trimHistoricalImages(bodyBytes, responsesBodyLimit); count > 0 {
+				slog.Info("omitted historical images", "images", count, "before_bytes", len(bodyBytes), "after_bytes", len(reduced))
+				bodyBytes = reduced
+				r.ContentLength = int64(len(bodyBytes))
+			}
+		}
+
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 

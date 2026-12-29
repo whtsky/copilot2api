@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- Avoid Copilot 413 errors on Responses requests over 32 MiB by replacing the oldest inline images from earlier turns with text notices when that brings the request within the limit
+
 ## [0.7.0] - 2026-12-02
 
 ### Features
