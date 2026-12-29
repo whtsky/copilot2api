@@ -280,3 +280,12 @@ func TestSupportsContextTierEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestContextTierPreservesSizeBudget(t *testing.T) {
+	c := &Client{DefaultContextTier: "long_context"}
+	body := []byte(`{"model":"gpt-4o","input":"` + string(bytes.Repeat([]byte("<>&"), 10000)) + `"}`)
+	got, err := io.ReadAll(c.injectContextTier(bytes.NewReader(body)))
+	if err != nil || !json.Valid(got) || !bytes.Contains(got, []byte(`"contextTier":"long_context"`)) || len(got) > len(body)+64 {
+		t.Fatalf("unexpected tier injection: before=%d after=%d err=%v", len(body), len(got), err)
+	}
+}

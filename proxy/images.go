@@ -8,7 +8,8 @@ import (
 )
 
 // Copilot can reject the JSON body before checking the model's token budget.
-const responsesBodyLimit = 32 << 20
+// Reserve space for contextTier added by the upstream client.
+const responsesBodyLimit = (32 << 20) - (64 << 10)
 
 // trimHistoricalImages only changes the forwarded copy. Never omit images from
 // the latest user message or pending tool results, even if they alone exceed
