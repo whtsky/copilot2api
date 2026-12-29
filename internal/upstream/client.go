@@ -302,9 +302,12 @@ func (c *Client) injectContextTier(body io.Reader) io.Reader {
 	tierJSON, _ := json.Marshal(c.DefaultContextTier)
 	raw["contextTier"] = tierJSON
 
-	modified, err := json.Marshal(raw)
-	if err != nil {
+	// Avoid expanding <, > and & in code-heavy requests after size checks.
+	var modified bytes.Buffer
+	enc := json.NewEncoder(&modified)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(raw); err != nil {
 		return bytes.NewReader(data)
 	}
-	return bytes.NewReader(modified)
+	return bytes.NewReader(bytes.TrimSpace(modified.Bytes()))
 }
